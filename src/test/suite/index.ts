@@ -1,6 +1,10 @@
 import * as path from 'path';
-import * as Mocha from 'mocha';
+import * as fs from 'fs';
+import Mocha from 'mocha';
 import { glob } from 'glob';
+
+// Check if we should collect coverage
+const COVERAGE_ENABLED = process.env.COVERAGE === 'true';
 
 export async function run(): Promise<void> {
 	// Create the mocha test
@@ -18,7 +22,18 @@ export async function run(): Promise<void> {
 	try {
 		return new Promise<void>((c, e) => {
 			// Run the mocha test
-			mocha.run((failures) => {
+			mocha.run((failures: number) => {
+				// Write coverage data if enabled
+				if (COVERAGE_ENABLED && (global as any).__coverage__) {
+					const coverageDir = path.resolve(__dirname, '../../../.nyc_output');
+					if (!fs.existsSync(coverageDir)) {
+						fs.mkdirSync(coverageDir, { recursive: true });
+					}
+					const coverageFile = path.join(coverageDir, 'vscode-coverage.json');
+					fs.writeFileSync(coverageFile, JSON.stringify((global as any).__coverage__));
+					console.log(`Coverage data written to ${coverageFile}`);
+				}
+
 				if (failures > 0) {
 					e(new Error(`${failures} tests failed.`));
 				} else {

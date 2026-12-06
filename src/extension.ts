@@ -1,77 +1,33 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
 import { Helper } from './Helper';
-import { Persist } from './Persist';
+import { Commands, type LineMenuTarget } from './Commands';
 
-// This method is called when your extension is activated
-// Your extension is activated the very first time the command is executed
 export function activate(context: vscode.ExtensionContext) {
 	const outputChannel = vscode.window.createOutputChannel('Taskmarks Errors');
 	Helper.init(context, outputChannel);
 
-	// Use the console to output diagnostic information (console.log) and errors (console.error)
-	// This line of code will only be executed once when your extension is activated
-	// console.log('Congratulations, your extension "taskmarks" is now active!');
-
-	// The command has been defined in the package.json file in commands:
-	//
-	//   {
-	// 	"command": "taskmarks.helloWorld",
-	// 	"title": "Hello World"
-	// },
-	//
-	// Now provide the implementation of the command with registerCommand
-	// The commandId parameter must match the command field in package.json
-	//   let disposable = vscode.commands.registerCommand(
-	//     'taskmarks.helloWorld',
-	//     () => {
-	//       // The code you place here will be executed every time your command is executed
-	//       // Display a message box to the user
-	//       vscode.window.showInformationMessage('Hello World from taskmarks!');
-	//     }
-	//   );
-	//   context.subscriptions.push(disposable);
-
-	// const disposable = vscode.workspace.onDidSaveTextDocument((evt) => {
-	// 	vscode.window.showInformationMessage(`Saved ${evt.fileName}`);
-	// });
-	// context.subscriptions.push(disposable);
-	//   const disposable01 = vscode.window.setStatusBarMessage(
-	//     'Never saved anything'
-	//   );
-	//   context.subscriptions.push(disposable01);
-
-	//   const disposable02 = vscode.workspace.onDidSaveTextDocument((evt) => {
-	//     const disposable = vscode.window.setStatusBarMessage(
-	//       `Saved ${evt.fileName} at ${Date.now()}`
-	//     );
-	//     context.subscriptions.push(disposable);
-	//   });
-	//   context.subscriptions.push(disposable02);
-
 	let selectMarkFromListDisposable = vscode.commands.registerCommand('taskmarks.selectMarkFromList', () => {
-		Helper.selectMarkFromList();
+		Commands.selectMarkFromList();
 	});
 	context.subscriptions.push(selectMarkFromListDisposable);
 
 	let selectTaskDisposable = vscode.commands.registerCommand('taskmarks.selectTask', () => {
-		Helper.selectTask();
+		Commands.selectTask();
 	});
 	context.subscriptions.push(selectTaskDisposable);
 
 	let renameTaskDisposable = vscode.commands.registerCommand('taskmarks.renameTask', () => {
-		Helper.renameTask();
+		Commands.renameTask();
 	});
 	context.subscriptions.push(renameTaskDisposable);
 
 	let createTaskDisposable = vscode.commands.registerCommand('taskmarks.createTask', () => {
-		Helper.createTask();
+		Commands.createTask();
 	});
 	context.subscriptions.push(createTaskDisposable);
 
 	let deleteTaskDisposable = vscode.commands.registerCommand('taskmarks.deleteTask', () => {
-		Helper.deleteTask();
+		Commands.deleteTask();
 	});
 	context.subscriptions.push(deleteTaskDisposable);
 
@@ -79,29 +35,54 @@ export function activate(context: vscode.ExtensionContext) {
 		'taskmarks.toggleMark',
 
 		() => {
-			Helper.toggleMark();
+			Commands.toggleMark();
 		}
 	);
 	context.subscriptions.push(toggleMarkDisposable);
 
+	let editLabelDisposable = vscode.commands.registerCommand('taskmarks.editLabel', () => {
+		Commands.editLabel();
+	});
+	context.subscriptions.push(editLabelDisposable);
+
+	// the two entries in the menu of the line numbers get the line that was clicked
+	let toggleMarkAtLineDisposable = vscode.commands.registerCommand('taskmarks.toggleMarkAtLine', (target?: LineMenuTarget) => {
+		Commands.toggleMarkAtLine(target);
+	});
+	context.subscriptions.push(toggleMarkAtLineDisposable);
+
+	let editLabelAtLineDisposable = vscode.commands.registerCommand('taskmarks.editLabelAtLine', (target?: LineMenuTarget) => {
+		Commands.editLabelAtLine(target);
+	});
+	context.subscriptions.push(editLabelAtLineDisposable);
+
 	let copyToClipboardDisposable = vscode.commands.registerCommand('taskmarks.copyToClipboard', () => {
-		Persist.copyToClipboard();
+		Commands.copyToClipboard();
 	});
 	context.subscriptions.push(copyToClipboardDisposable);
 
 	let pasteFromClipboardDisposable = vscode.commands.registerCommand('taskmarks.pasteFromClipboard', () => {
-		Persist.pasteFromClipboard();
-		Helper.refresh();
+		Commands.pasteFromClipboard();
 	});
 	context.subscriptions.push(pasteFromClipboardDisposable);
 
+	let shareBreakpointsDisposable = vscode.commands.registerCommand('taskmarks.shareBreakpoints', () => {
+		Commands.shareBreakpoints();
+	});
+	context.subscriptions.push(shareBreakpointsDisposable);
+
+	let loadSharedBreakpointsDisposable = vscode.commands.registerCommand('taskmarks.loadSharedBreakpoints', () => {
+		Commands.loadSharedBreakpoints();
+	});
+	context.subscriptions.push(loadSharedBreakpointsDisposable);
+
 	let nextMarkDisposable = vscode.commands.registerCommand('taskmarks.nextMark', () => {
-		Helper.nextMark();
+		Commands.nextMark();
 	});
 	context.subscriptions.push(nextMarkDisposable);
 
 	let previousMarkDisposable = vscode.commands.registerCommand('taskmarks.previousMark', () => {
-		Helper.previousMark();
+		Commands.previousMark();
 	});
 	context.subscriptions.push(previousMarkDisposable);
 }

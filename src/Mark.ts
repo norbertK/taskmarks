@@ -1,59 +1,18 @@
-import * as vscode from 'vscode';
-import { Helper } from './Helper';
-import { PathHelper } from './PathHelper';
-import { PathMark } from './types';
+export class Mark {
+	private _label: string;
+	private _lineNumber: number;
 
-export class Mark implements PathMark {
-	private _label = '';
-	private _lineNumber = -1;
-	private _filepath: string;
-
-	private _quickPickItem: vscode.QuickPickItem | undefined;
-
-	constructor(filepath: string, lineNumber: number, label: string) {
+	constructor(lineNumber: number, label: string) {
 		this._label = label;
 		this._lineNumber = lineNumber;
-		this._filepath = filepath;
-
-		this.setQuickPickItem(filepath, lineNumber, label);
-	}
-
-	// private
-	async setQuickPickItem(filepath: string, lineNumber: number, label: string): Promise<void> {
-		try {
-			const fullPath = PathHelper.getFullPath(this._filepath);
-			const uri = vscode.Uri.file(fullPath);
-			vscode.workspace.openTextDocument(uri).then((doc) => {
-				if (doc === undefined) {
-					throw new Error(`Mark.setQuickPickItem() - vscode.workspace.openTextDocument(${uri}) should not be undefined`);
-				}
-				if (lineNumber <= doc.lineCount) {
-					const lineText = doc.lineAt(lineNumber).text;
-					const quickPickItem: vscode.QuickPickItem = {
-						label: label ? label : lineText,
-						description: lineNumber.toString(),
-						detail: filepath,
-					};
-					this._quickPickItem = quickPickItem;
-				}
-			});
-		} catch (error: unknown) {
-			const message = Helper.getErrorMessage(error);
-			Helper.reportError({ message });
-			throw error;
-		}
-	}
-
-	public get quickPickItem(): vscode.QuickPickItem | undefined {
-		return this._quickPickItem;
-	}
-
-	get filepath(): string {
-		return this._filepath;
 	}
 
 	get label(): string {
 		return this._label;
+	}
+
+	set label(label: string) {
+		this._label = label;
 	}
 
 	get lineNumber(): number {

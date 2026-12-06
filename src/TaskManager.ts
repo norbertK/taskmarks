@@ -1,7 +1,6 @@
 import { Task } from './Task';
-import { DecoratorHelper } from './DecoratorHelper';
-import * as vscode from 'vscode';
 import type { IPersistTask } from './types';
+import type { LabelConflictChoice } from './core/labels';
 
 export class TaskManager {
 	private static _instance: TaskManager;
@@ -12,7 +11,6 @@ export class TaskManager {
 
 	private _activeTask: Task;
 	private _allTasks: Task[];
-	private _statusBarItem: vscode.StatusBarItem;
 
 	get activeTask(): Task {
 		return this._activeTask;
@@ -28,131 +26,58 @@ export class TaskManager {
 
 	private constructor() {
 		this._allTasks = [];
-		this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right);
 		this._activeTask = this.useActiveTask();
 	}
 
-	renameTask(oldTaskName: string, newTaskName: string): void {
-		let task = this._allTasks.find((task) => task.name === oldTaskName);
+	// false if another task already has the new name - tasks are found by their name, so it has to be unique
+	renameTask(oldTaskName: string, newTaskName: string): boolean {
+		const task = this._allTasks.find((task) => task.name === oldTaskName);
 		if (!task) {
 			throw new Error('should not happen - picked from list');
 		}
-
-		task.name = newTaskName;
-
-		this._statusBarItem.text = 'TaskMarks: ' + this._activeTask.name;
-		this._statusBarItem.show();
-	}
-
-	useActiveTask(taskname = 'default'): Task {
-		if (this.activeTask && this.activeTask.name === taskname) {
-			return this.activeTask;
+		const taskWithNewName = this._allTasks.find((task) => task.name === newTaskName);
+		if (taskWithNewName && taskWithNewName !== task) {
+			return false;
 		}
 
-		let task = this._addTaskByNameIfMissing(taskname);
-
-		this._statusBarItem.hide();
-		this._activeTask = task;
-		this._statusBarItem.text = 'TaskMarks: ' + this._activeTask.name;
-		this._statusBarItem.show();
-
-		return task;
+		task.name = newTaskName;
+		return true;
 	}
 
-	addTask(iPersistTask: IPersistTask): void {
+	// makes the task with this name the active one, creates it if there is none
+	useActiveTask(taskname = 'default'): Task {
+		this._activeTask = this._addTaskByNameIfMissing(taskname);
+		return this._activeTask;
+	}
+
+	// replaces all tasks, e.g. after taskmarks.json was loaded. The task objects are new: files have to be used again
+	replaceTasks(persistTasks: IPersistTask[], activeTaskName: string): void {
+		this._allTasks = [];
+		persistTasks.forEach((persistTask) => this.addTask(persistTask));
+		this.useActiveTask(activeTaskName);
+	}
+
+	// merges the marks into the task with that name, a new task if there is none
+	addTask(iPersistTask: IPersistTask, labelConflict: LabelConflictChoice = 'keep'): void {
 		const task = this._addTaskByNameIfMissing(iPersistTask.name);
-		task.mergeFilesWithPersistFiles(iPersistTask);
+		task.mergeFilesWithPersistFiles(iPersistTask, labelConflict);
 	}
 
-	delete(nameOfTaskToDelete: string): Task {
+	// how many marks of the task have another label than the mark on that line in the task with the same name
+	countLabelConflicts(iPersistTask: IPersistTask): number {
+		return this._allTasks.find((task) => task.name === iPersistTask.name)?.countLabelConflicts(iPersistTask) ?? 0;
+	}
+
+	// after deleting the active task, the default task is active - a new, empty one if the default task itself was deleted
+	delete(nameOfTaskToDelete: string): void {
 		const found = this._allTasks.findIndex((taskToDelete) => taskToDelete.name === nameOfTaskToDelete);
 
 		if (found > -1) {
 			this._allTasks.splice(found, 1);
 		}
 
-		if (this._activeTask.name === nameOfTaskToDelete) {
-			return this.useActiveTask();
-		}
-
-		return this._activeTask;
-	}
-
-	nextMark(currentline: number): void {
-		if (
-			this.activeTask === undefined ||
-			this.activeTask.files === undefined ||
-			this.activeTask.files.length === 0 ||
-			this.activeTask.activeFile === undefined
-		) {
-			return;
-		}
-
-		for (let lineNumber of this.activeTask.activeFile.lineNumbers) {
-			if (lineNumber > currentline) {
-				DecoratorHelper.showLine(lineNumber);
-				return;
-			}
-		}
-
-		this.nextDocument();
-	}
-
-	previousMark(currentline: number): void {
-		if (!this.activeTask || !this.activeTask.files || this.activeTask.files.length === 0) {
-			return;
-		}
-
-		if (!this.activeTask.activeFile) {
-			return;
-		}
-		for (let index = this.activeTask.activeFile.lineNumbers.length - 1; index > -1; index--) {
-			const lineNumber = this.activeTask.activeFile.lineNumbers[index];
-
-			if (lineNumber < currentline) {
-				DecoratorHelper.showLine(lineNumber);
-				return;
-			}
-		}
-
-		this.previousDocument();
-	}
-
-	nextDocument(): void {
-		if (!this.activeTask || this.activeTask.files.length === 0) {
-			return;
-		}
-
-		let currentFile = this.activeTask.activeFile;
-		let nextFile = this.activeTask.files.next;
-		while (currentFile !== nextFile) {
-			if (nextFile && nextFile.lineNumbers && nextFile.lineNumbers.length > 0) {
-				currentFile = nextFile;
-			} else {
-				nextFile = this.activeTask.files.next;
-			}
-		}
-		if (currentFile) {
-			DecoratorHelper.openAndShow(currentFile.filepath, currentFile.lineNumbers[0]);
-		}
-	}
-
-	previousDocument(): void {
-		if (!this.activeTask || this.activeTask.files.length === 0) {
-			return;
-		}
-
-		let currentFile = this.activeTask.activeFile;
-		let previousFile = this.activeTask.files.previous;
-		while (currentFile !== previousFile) {
-			if (previousFile && previousFile.lineNumbers && previousFile.lineNumbers.length > 0) {
-				currentFile = previousFile;
-			} else {
-				previousFile = this.activeTask.files.previous;
-			}
-		}
-		if (currentFile) {
-			DecoratorHelper.openAndShow(currentFile.filepath, currentFile.lineNumbers[currentFile.lineNumbers.length - 1]);
+		if (!this._allTasks.includes(this._activeTask)) {
+			this.useActiveTask();
 		}
 	}
 

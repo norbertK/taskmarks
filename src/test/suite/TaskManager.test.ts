@@ -98,8 +98,6 @@ describe('TaskManager Tests', () => {
 
 	//   expect(taskManager.activeTask).toEqual(anotherTask);
 	// });
-
-	// ToDo NK - add tests for nextMark, previousMark, nextDocument and previousDocument
 });
 
 import { expect } from 'chai';
@@ -137,6 +135,126 @@ describe('TaskManager', () => {
 			const activeTask = taskManager.useActiveTask();
 			const sameTask = taskManager.useActiveTask();
 			expect(sameTask).to.equal(activeTask);
+		});
+	});
+
+	describe('#renameTask', () => {
+		it('should rename an existing task', () => {
+			taskManager.useActiveTask('task-to-rename');
+			taskManager.renameTask('task-to-rename', 'renamed-task');
+			expect(taskManager.taskNames).to.include('renamed-task');
+		});
+
+		it('should throw error for non-existent task', () => {
+			expect(() => taskManager.renameTask('non-existent', 'new-name')).to.throw();
+		});
+
+		it('should refuse a name that another task already has', () => {
+			taskManager.useActiveTask('rename-one').toggle('/one.ts', 1, '');
+			taskManager.useActiveTask('rename-two').toggle('/two.ts', 1, '');
+
+			expect(taskManager.renameTask('rename-two', 'rename-one')).to.be.false;
+
+			expect(taskManager.taskNames.filter((name) => name === 'rename-one').length).to.equal(1);
+			expect(taskManager.taskNames).to.include('rename-two');
+			expect(taskManager.activeTask.name).to.equal('rename-two');
+			taskManager.delete('rename-one');
+			taskManager.delete('rename-two');
+		});
+
+		it('should report a successful rename', () => {
+			taskManager.useActiveTask('rename-ok');
+			expect(taskManager.renameTask('rename-ok', 'rename-done')).to.be.true;
+			taskManager.delete('rename-done');
+		});
+
+		it('should accept the name the task already has', () => {
+			taskManager.useActiveTask('rename-same');
+			expect(taskManager.renameTask('rename-same', 'rename-same')).to.be.true;
+			expect(taskManager.taskNames.filter((name) => name === 'rename-same').length).to.equal(1);
+			taskManager.delete('rename-same');
+		});
+	});
+
+	describe('#replaceTasks', () => {
+		const replaced = ['replace-old', 'replace-a', 'replace-b', 'default'];
+
+		afterEach(() => {
+			replaced.forEach((name) => taskManager.delete(name));
+		});
+
+		it('should replace all tasks and activate the given one', () => {
+			const oldTask = taskManager.useActiveTask('replace-old');
+			oldTask.toggle('/old.ts', 1, '');
+
+			taskManager.replaceTasks(
+				[
+					{ name: 'replace-a', persistFiles: [{ filepath: '/a.ts', persistMarks: [{ lineNumber: 2, label: 'a' }] }] },
+					{ name: 'replace-b', persistFiles: [] },
+				],
+				'replace-b'
+			);
+
+			expect(taskManager.taskNames).to.deep.equal(['replace-a', 'replace-b']);
+			expect(taskManager.activeTask.name).to.equal('replace-b');
+			expect(taskManager.allTasks[0].getFile('/a.ts')?.allPersistMarks).to.deep.equal([{ lineNumber: 2, label: 'a' }]);
+			expect(taskManager.allTasks).to.not.include(oldTask);
+		});
+
+		it('should create new task objects, also for a task with the same name', () => {
+			const oldTask = taskManager.useActiveTask('replace-a');
+			oldTask.toggle('/old.ts', 1, '');
+
+			taskManager.replaceTasks([{ name: 'replace-a', persistFiles: [] }], 'replace-a');
+
+			expect(taskManager.activeTask).to.not.equal(oldTask);
+			expect(taskManager.activeTask.hasMarks).to.be.false;
+		});
+	});
+
+	describe('#taskNames', () => {
+		it('should return array of task names', () => {
+			taskManager.useActiveTask('task-a');
+			taskManager.useActiveTask('task-b');
+			const names = taskManager.taskNames;
+			expect(names).to.include('task-a');
+			expect(names).to.include('task-b');
+		});
+	});
+
+	describe('#delete', () => {
+		it('should remove the specified task', () => {
+			taskManager.useActiveTask('delete-me');
+			expect(taskManager.taskNames).to.include('delete-me');
+			taskManager.delete('delete-me');
+			expect(taskManager.taskNames).to.not.include('delete-me');
+		});
+
+		it('should switch to default when active task is deleted', () => {
+			taskManager.useActiveTask('active-to-delete');
+			taskManager.delete('active-to-delete');
+			expect(taskManager.activeTask.name).to.equal('default');
+		});
+
+		it('should replace the active default task with a new, empty default task', () => {
+			const oldDefault = taskManager.useActiveTask('default');
+			oldDefault.toggle('/delete-default.ts', 1, '');
+
+			taskManager.delete('default');
+
+			expect(taskManager.activeTask).to.not.equal(oldDefault);
+			expect(taskManager.activeTask.name).to.equal('default');
+			expect(taskManager.activeTask.hasMarks).to.be.false;
+			expect(taskManager.allTasks).to.include(taskManager.activeTask);
+			expect(taskManager.allTasks).to.not.include(oldDefault);
+		});
+
+		it('should keep current active task when deleting a different task', () => {
+			taskManager.useActiveTask('keep-active');
+			taskManager.useActiveTask('delete-other');
+			taskManager.useActiveTask('keep-active');
+			taskManager.delete('delete-other');
+			expect(taskManager.activeTask.name).to.equal('keep-active');
 		});
 	});
 

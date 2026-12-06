@@ -1,19 +1,16 @@
 {
-  "activeTaskName": "taskMarks",
+  "version": 2,
+  "activeTaskName": "Taskmarks testmarks",
   "persistTasks": [
     {
-      "name": "default",
-      "persistFiles": []
-    },
-    {
-      "name": "taskMarks",
+      "name": "Taskmarks testmarks",
       "persistFiles": [
         {
-          "filepath": "\\package.json",
+          "filepath": "/src/taskmarks.test.txt",
           "persistMarks": [
             {
-              "lineNumber": 86,
-              "label": ""
+              "lineNumber": 13,
+              "label": "tt 01"
             }
           ]
         }

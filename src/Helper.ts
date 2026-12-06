@@ -1,19 +1,23 @@
 import * as vscode from 'vscode';
+import { basename, dirname } from 'path';
 
 import { TaskManager } from './TaskManager';
 import { Persist } from './Persist';
 import { DecoratorHelper } from './DecoratorHelper';
 import { PathHelper } from './PathHelper';
+import { MarkTracker } from './MarkTracker';
+import { Breakpoints } from './Breakpoints';
+import { getErrorMessage, getErrorStack } from './core/errors';
 
+// Connects the tasks with VS Code: loads them, listens to the events of the editor and of taskmarks.json,
+// shows the marks and the active task, saves. The commands are in Commands.ts.
 export abstract class Helper {
-	private static _activeEditorLineCount: number;
-	private static _activeEditor: vscode.TextEditor | undefined;
 	private static _taskManager: TaskManager;
 	private static _outputChannel: vscode.OutputChannel;
+	private static _statusBarItem: vscode.StatusBarItem | undefined;
 
 	static reportError = ({ message, stack }: { message: string; stack?: string }) => {
 		if (Helper.outputChannel) {
-			// send the error to our logging service...
 			Helper.outputChannel.appendLine(message);
 			if (stack) {
 				Helper.outputChannel.appendLine(stack);
@@ -24,11 +28,12 @@ export abstract class Helper {
 		}
 	};
 
-	static get activeEditor(): vscode.TextEditor | undefined {
-		return this._activeEditor;
-	}
 	static get outputChannel(): vscode.OutputChannel {
 		return this._outputChannel;
+	}
+
+	static get taskManager(): TaskManager {
+		return this._taskManager;
 	}
 
 	static init(context: vscode.ExtensionContext, outputChannel: vscode.OutputChannel): void {
@@ -45,12 +50,16 @@ export abstract class Helper {
 
 			this._taskManager = TaskManager.instance;
 			Persist.initAndLoad(this._taskManager, context);
+			Breakpoints.init(context, () => Helper.taskManager.activeTask.name);
 
 			DecoratorHelper.initDecorator(context);
+			this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right);
+			context.subscriptions.push(this._statusBarItem);
 
-			Helper.initActiveEditorChangeHandler();
-			Helper.initSaveHandler();
+			Helper.initEditorChangeHandlers(context);
+			Helper.initSaveHandler(context);
 			Helper.initChangeHandler(context);
+			Helper.initTaskmarksFileWatcher(context);
 		} catch (error: unknown) {
 			const message = Helper.getErrorMessage(error);
 			const stack = Helper.getErrorStack(error);
@@ -59,72 +68,23 @@ export abstract class Helper {
 		}
 	}
 
-	private static triggerChangeActiveFile(): void {
-		this._activeEditor = undefined;
-		const activeTextEditor = vscode.window.activeTextEditor;
-		if (activeTextEditor) {
-			this.changeActiveFile(activeTextEditor);
-		}
+	// call when the active task or its files are other objects than before (task selected, created, deleted, tasks reloaded)
+	static triggerChangeActiveFile(): void {
+		this.changeActiveFile(vscode.window.activeTextEditor);
+		Breakpoints.showActiveTask();
 	}
 
-	private static initActiveEditorChangeHandler(): void {
-		const activeTextEditor = vscode.window.activeTextEditor;
-		if (activeTextEditor) {
-			this.changeActiveFile(activeTextEditor);
-		}
-		vscode.window.onDidChangeActiveTextEditor((editor) => {
-			this.changeActiveFile(editor);
-		}, null);
-	}
-
-	private static initSaveHandler(): void {
-		vscode.workspace.onDidSaveTextDocument((textDocument) => {
-			const activeTask = this._taskManager.activeTask;
-			if (!activeTask) {
-				return;
-			}
-			const file = activeTask.getFile(PathHelper.reducePath(textDocument.fileName));
-
-			Persist.saveTaskmarksJson();
-		});
-	}
-
-	private static initChangeHandler(context: vscode.ExtensionContext): void {
-		let lastEditorWithChanges: vscode.TextEditor | undefined = undefined;
-		let lastLineCount: number;
-
-		vscode.workspace.onDidChangeTextDocument(
+	private static initEditorChangeHandlers(context: vscode.ExtensionContext): void {
+		this.changeActiveFile(vscode.window.activeTextEditor);
+		vscode.window.onDidChangeActiveTextEditor((editor) => this.changeActiveFile(editor), null, context.subscriptions);
+		// an editor that becomes visible without becoming the active one (split view) needs its marks as well
+		vscode.window.onDidChangeVisibleTextEditors(() => this.refresh(), null, context.subscriptions);
+		// taskmarks.showLabelInEditor is used when the marks are shown, taskmarks.breakpointsPerTask may have been switched on or off
+		vscode.workspace.onDidChangeConfiguration(
 			(event) => {
-				if (!this._activeEditor || event.document !== this._activeEditor.document) {
-					return;
-				}
-				if (lastEditorWithChanges !== this._activeEditor) {
-					lastEditorWithChanges = this._activeEditor;
-					lastLineCount = this._activeEditorLineCount;
-				}
-				if (!this._taskManager.activeTask || !this._taskManager.activeTask.activeFile) {
-					return;
-				}
-				const allMarks = this._taskManager.activeTask.activeFile.marks;
-				if (allMarks.length === 0) {
-					return;
-				}
-				if (!event.contentChanges || event.contentChanges.length === 0) {
-					return;
-				}
-				const startLine = event.contentChanges[0].range.start.line;
-				let diffLine: number;
-				if (event.document.lineCount !== lastLineCount) {
-					diffLine = event.document.lineCount - lastLineCount;
-					allMarks.forEach((mark) => {
-						if (mark.lineNumber && mark.lineNumber > startLine) {
-							const oldLineNumber = mark.lineNumber;
-							mark.lineNumber = mark.lineNumber + diffLine;
-						}
-					});
-
-					Helper.triggerChangeActiveFile();
-					Persist.saveTaskmarksJson();
+				if (event.affectsConfiguration('taskmarks')) {
+					this.refresh();
+					Breakpoints.showActiveTask();
 				}
 			},
 			null,
@@ -132,164 +92,29 @@ export abstract class Helper {
 		);
 	}
 
-	static async selectMarkFromList(): Promise<void> {
-		if (!this._taskManager.activeTask) {
-			return;
-		}
+	// taskmarks.json is shared in a team: it changes with a pull, a checkout or an edit by hand
+	private static initTaskmarksFileWatcher(context: vscode.ExtensionContext): void {
+		const file = PathHelper.taskmarksDataFilePath;
+		const folder = dirname(file);
+		// the base of the pattern has to exist, the folder of the file (.vscode) may not yet
+		const pattern = new vscode.RelativePattern(vscode.Uri.file(dirname(folder)), `${basename(folder)}/${basename(file)}`);
+		const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+		let timer: NodeJS.Timeout | undefined;
+		// wait until the file is written completely, git and editors may write in several steps
+		const changed = () => {
+			clearTimeout(timer);
+			timer = setTimeout(() => Helper.taskmarksFileChanged(), 300);
+		};
+		watcher.onDidChange(changed);
+		watcher.onDidCreate(changed);
+		context.subscriptions.push(watcher);
+	}
+
+	static async taskmarksFileChanged(): Promise<void> {
 		try {
-			const options: vscode.QuickPickOptions = {
-				placeHolder: 'select Bookmark',
-			};
-
-			vscode.window.showQuickPick(this._taskManager.activeTask.quickPickItems, options).then((result) => {
-				if (result && result.detail && result.description) {
-					const lineNumber = Number.parseInt(result.description);
-					DecoratorHelper.openAndShow(result.detail, lineNumber);
-				}
-			});
-		} catch (error: unknown) {
-			const message = Helper.getErrorMessage(error);
-			Helper.reportError({ message });
-			throw error;
-		}
-	}
-
-	static async selectTask(): Promise<void> {
-		try {
-			const options: vscode.QuickPickOptions = {
-				placeHolder: 'select Task ',
-			};
-			const taskNames: string[] = [];
-			taskNames.push(this._taskManager.activeTask.name);
-			this._taskManager.taskNames.forEach((tn) => {
-				if (tn !== this._taskManager.activeTask.name) {
-					taskNames.push(tn);
-				}
-			});
-			vscode.window.showQuickPick(taskNames, options).then((taskName) => {
-				if (taskName) {
-					this._taskManager.useActiveTask(taskName);
-				}
-
-				Helper.triggerChangeActiveFile();
-				Persist.saveTaskmarksJson();
-			});
-		} catch (error: unknown) {
-			const message = Helper.getErrorMessage(error);
-			Helper.reportError({ message });
-			throw error;
-		}
-	}
-
-	static async renameTask(): Promise<void> {
-		try {
-			const options: vscode.QuickPickOptions = {
-				placeHolder: 'rename Task ',
-			};
-			const taskNames: string[] = [];
-			taskNames.push(this._taskManager.activeTask.name);
-			this._taskManager.taskNames.forEach((tn) => {
-				if (tn !== this._taskManager.activeTask.name) {
-					taskNames.push(tn);
-				}
-			});
-			vscode.window.showQuickPick(taskNames, options).then((oldTaskName) => {
-				if (oldTaskName) {
-					vscode.window.showInputBox().then((newTaskName) => {
-						if (newTaskName) {
-							this._taskManager.renameTask(oldTaskName, newTaskName);
-						}
-					});
-				}
-
-				Helper.triggerChangeActiveFile();
-				Persist.saveTaskmarksJson();
-			});
-		} catch (error: unknown) {
-			const message = Helper.getErrorMessage(error);
-			Helper.reportError({ message });
-			throw error;
-		}
-	}
-
-	static async createTask(): Promise<void> {
-		try {
-			vscode.window.showInputBox().then((newTaskName) => {
-				if (newTaskName) {
-					this._taskManager.useActiveTask(newTaskName);
-
-					Helper.triggerChangeActiveFile();
-					Persist.saveTaskmarksJson();
-				}
-			});
-		} catch (error: unknown) {
-			const message = Helper.getErrorMessage(error);
-			Helper.reportError({ message });
-			throw error;
-		}
-	}
-
-	static deleteTask(): void {
-		try {
-			vscode.window
-				.showQuickPick(this._taskManager.taskNames, {
-					placeHolder: 'delete Task ',
-				})
-				.then((taskName) => {
-					if (taskName) {
-						this._taskManager.delete(taskName);
-					}
-
-					Helper.triggerChangeActiveFile();
-					Persist.saveTaskmarksJson();
-				});
-		} catch (error: unknown) {
-			const message = Helper.getErrorMessage(error);
-			Helper.reportError({ message });
-			throw error;
-		}
-	}
-
-	static async nextMark(): Promise<void> {
-		const activeTextEditor = vscode.window.activeTextEditor;
-		if (!activeTextEditor) {
-			return;
-		}
-		const line = activeTextEditor.selection.active.line;
-		this._taskManager.nextMark(line);
-	}
-
-	static async previousMark(): Promise<void> {
-		const activeTextEditor = vscode.window.activeTextEditor;
-		if (!activeTextEditor) {
-			return;
-		}
-		const line = activeTextEditor.selection.active.line;
-		this._taskManager.previousMark(line);
-	}
-
-	static async toggleMark(): Promise<void> {
-		try {
-			const activeTextEditor = vscode.window.activeTextEditor;
-			const enableLabel = vscode.workspace.getConfiguration().get<boolean>('taskmarks.enableLabel');
-
-			if (!activeTextEditor || !this._taskManager.activeTask) {
-				return;
-			}
-			const activeLine = activeTextEditor.selection.active.line;
-
-			const fullName = activeTextEditor.document.fileName;
-			if (enableLabel && !this._taskManager.activeTask.lineHasMark(fullName, activeLine)) {
-				vscode.window.showInputBox().then((newLabel) => {
-					if (newLabel) {
-						this._taskManager.activeTask.toggle(fullName, activeLine, newLabel);
-					}
-					Persist.saveTaskmarksJson();
-					Helper.triggerChangeActiveFile();
-				});
-			} else {
-				this._taskManager.activeTask.toggle(activeTextEditor.document.fileName, activeLine, '');
-				Persist.saveTaskmarksJson();
+			if (await Persist.reloadIfChangedOnDisk()) {
+				// the tasks and their files are new objects: forget the removed marks of the old ones, use the active file again
+				MarkTracker.forgetRemovals();
 				Helper.triggerChangeActiveFile();
 			}
 		} catch (error: unknown) {
@@ -297,56 +122,74 @@ export abstract class Helper {
 		}
 	}
 
-	static changeActiveFile(editor: vscode.TextEditor | undefined): void {
-		if (this._activeEditor === editor || !this._taskManager.activeTask) {
-			return;
-		}
-		this._activeEditor = editor;
-		if (editor) {
-			this._activeEditorLineCount = editor.document.lineCount;
-			this._taskManager.activeTask.use(editor.document.uri.fsPath);
-			this.refresh();
-		}
+	private static initSaveHandler(context: vscode.ExtensionContext): void {
+		// every change of the marks is saved at once - this is for what is still open then: the upgrade of an old file, a write that failed
+		vscode.workspace.onDidSaveTextDocument(() => Helper.save(), null, context.subscriptions);
 	}
 
-	static refresh(): void {
-		if (this._activeEditor) {
-			const activeFile = this._taskManager.activeTask.activeFile;
-
-			if (activeFile) {
-				DecoratorHelper.refresh(this._activeEditor, activeFile.lineNumbers);
-			}
-		}
+	private static initChangeHandler(context: vscode.ExtensionContext): void {
+		vscode.workspace.onDidChangeTextDocument((event) => Helper.documentChanged(event), null, context.subscriptions);
 	}
 
-	private static isErrorWithMessage(error: unknown): error is ErrorWithMessage {
-		return typeof error === 'object' && error !== null && 'message' in error && typeof (error as Record<string, unknown>).message === 'string';
-	}
-
-	private static toErrorWithMessageAndStack(maybeError: unknown): ErrorWithMessage {
-		if (Helper.isErrorWithMessage(maybeError)) {
-			return maybeError;
-		}
-
+	static documentChanged(event: vscode.TextDocumentChangeEvent): void {
 		try {
-			return new Error(JSON.stringify(maybeError));
-		} catch {
-			// fallback in case there's an error stringifying the maybeError
-			// like with circular references for example.
-			return new Error(String(maybeError));
+			const marksChanged = MarkTracker.documentChanged(event, this._taskManager.allTasks);
+			const sharedBreakpointsChanged = Breakpoints.documentChanged(event, this._taskManager.allTasks);
+			if (marksChanged) {
+				Helper.refresh();
+			}
+			if (marksChanged || sharedBreakpointsChanged) {
+				Helper.save();
+			}
+		} catch (error: unknown) {
+			Helper.reportError({ message: Helper.getErrorMessage(error) });
 		}
+	}
+
+	// a failed write is reported, not thrown: most callers are event handlers, and the next save tries again
+	static save(): void {
+		try {
+			Persist.saveTaskmarksJson();
+		} catch (error: unknown) {
+			Helper.reportError({ message: `taskmarks.json could not be saved: ${Helper.getErrorMessage(error)}` });
+		}
+	}
+
+	// the active file is where next / previous bookmark start from
+	static changeActiveFile(editor: vscode.TextEditor | undefined): void {
+		if (editor) {
+			this._taskManager.activeTask.use(editor.document.uri.fsPath);
+		}
+		this.refresh();
+	}
+
+	// shows the active task: its name in the status bar, its marks and their labels in every visible editor (split view shows several files, or one file twice)
+	static refresh(): void {
+		const activeTask = this._taskManager.activeTask;
+		if (this._statusBarItem) {
+			this._statusBarItem.text = 'TaskMarks: ' + activeTask.name;
+			this._statusBarItem.show();
+		}
+		// on, unless the setting says no (it is also missing while the extension is not activated by VS Code, as in tests)
+		const showLabels = vscode.workspace.getConfiguration().get<boolean>('taskmarks.showLabelInEditor') !== false;
+		const markedLines = new Set<number>();
+		for (const editor of vscode.window.visibleTextEditors) {
+			const file = activeTask.getFile(PathHelper.reducePath(editor.document.uri.fsPath));
+			// an editor without marks gets an empty list: it may still show the marks of another task
+			DecoratorHelper.refresh(editor, file ? file.allPersistMarks : [], showLabels);
+			file?.lineNumbers.forEach((lineNumber) => markedLines.add(lineNumber + 1));
+		}
+		// For "Edit Bookmark Label" in the menu of the line numbers, which is only offered on these lines (package.json:
+		// "editorLineNumber in taskmarks.markedLines"). The menu counts lines from 1. There is one list for all visible editors,
+		// so with two files side by side the entry can show up on a line that is only marked in the other file.
+		vscode.commands.executeCommand('setContext', 'taskmarks.markedLines', [...markedLines]);
 	}
 
 	static getErrorMessage(error: unknown) {
-		return Helper.toErrorWithMessageAndStack(error).message;
+		return getErrorMessage(error);
 	}
 
 	static getErrorStack(error: unknown) {
-		return Helper.toErrorWithMessageAndStack(error).stack;
+		return getErrorStack(error);
 	}
 }
-
-type ErrorWithMessage = {
-	message: string;
-	stack?: string | undefined;
-};

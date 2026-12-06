@@ -2,14 +2,15 @@
 	"name": "taskmarks",
 	"displayName": "Taskmarks",
 	"description": "Little helper for teams to navigate through files. Persists bookmarks for different tasks.",
-	"version": "0.9.6",
+	"version": "1.3.0",
 	"publisher": "NorbertKlein",
 	"contributors": [
 		"Klein Norbert",
+		"Claude",
 		"Brent Whitehead"
 	],
 	"engines": {
-		"vscode": "^1.76.0"
+		"vscode": "^1.78.0"
 	},
 	"license": "(MIT OR Apache-2.0)",
 	"icon": "images/taskmarks-icon.png",
@@ -20,7 +21,7 @@
 		"Bookmark, Tasks, Remember, Places, Teamwork, Collaboration"
 	],
 	"activationEvents": [
-		"workspaceContains:**"
+		"workspaceContains:.vscode/taskmarks.json"
 	],
 	"main": "./out/extension.js",
 	"contributes": {
@@ -32,13 +33,73 @@
 					"default": false,
 					"description": "Enable your own label for marks."
 				},
+				"taskmarks.showLabelInEditor": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show the label of a bookmark as faded text at the end of its line."
+				},
+				"taskmarks.breakpointsPerTask": {
+					"type": "boolean",
+					"default": false,
+					"description": "Keep breakpoints per task: selecting another task stores the breakpoints that are set with the task you leave, removes them and sets the breakpoints of the selected task. They are stored per user, not in taskmarks.json. Only breakpoints in files of the workspace folder are handled."
+				},
 				"taskmarks.useGlobalTaskmarksJson": {
 					"type": "boolean",
 					"default": false,
-					"description": "Use one central Taskmarks.json"
+					"description": "Keep taskmarks.json in VS Code's storage for this workspace instead of .vscode/taskmarks.json (a .vscode/taskmarks.json that already exists is still used)."
 				}
 			}
 		},
+		"menus": {
+			"editor/lineNumber/context": [
+				{
+					"command": "taskmarks.toggleMarkAtLine",
+					"group": "taskmarks@1"
+				},
+				{
+					"command": "taskmarks.editLabelAtLine",
+					"group": "taskmarks@2",
+					"when": "editorLineNumber in taskmarks.markedLines"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "taskmarks.toggleMarkAtLine",
+					"when": "false"
+				},
+				{
+					"command": "taskmarks.editLabelAtLine",
+					"when": "false"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "taskmarks.toggleMark",
+				"key": "alt+shift+m",
+				"mac": "ctrl+alt+m"
+			},
+			{
+				"command": "taskmarks.nextMark",
+				"key": "alt+shift+n",
+				"mac": "ctrl+alt+n"
+			},
+			{
+				"command": "taskmarks.previousMark",
+				"key": "alt+shift+p",
+				"mac": "ctrl+alt+p"
+			},
+			{
+				"command": "taskmarks.selectTask",
+				"key": "alt+shift+t",
+				"mac": "ctrl+alt+t"
+			},
+			{
+				"command": "taskmarks.selectMarkFromList",
+				"key": "alt+shift+l",
+				"mac": "ctrl+alt+l"
+			}
+		],
 		"commands": [
 			{
 				"command": "taskmarks.selectMarkFromList",
@@ -65,6 +126,18 @@
 				"title": "Taskmarks: Toggle Bookmark at Current Position"
 			},
 			{
+				"command": "taskmarks.editLabel",
+				"title": "Taskmarks: Edit Label of Bookmark at Current Position"
+			},
+			{
+				"command": "taskmarks.toggleMarkAtLine",
+				"title": "Toggle Bookmark (Taskmarks)"
+			},
+			{
+				"command": "taskmarks.editLabelAtLine",
+				"title": "Edit Bookmark Label (Taskmarks)"
+			},
+			{
 				"command": "taskmarks.nextMark",
 				"title": "Taskmarks: Find next Bookmark"
 			},
@@ -79,11 +152,19 @@
 			{
 				"command": "taskmarks.pasteFromClipboard",
 				"title": "Taskmarks: Paste Task from Clipboard"
+			},
+			{
+				"command": "taskmarks.shareBreakpoints",
+				"title": "Taskmarks: Share Breakpoints of Active Task"
+			},
+			{
+				"command": "taskmarks.loadSharedBreakpoints",
+				"title": "Taskmarks: Load Shared Breakpoints of Active Task"
 			}
 		]
 	},
 	"scripts": {
-		"vscode:prepublish": "npm run esbuild-base -- --minify",
+		"vscode:prepublish": "npm run compile",
 		"esbuild-base": "esbuild ./src/extension.ts --bundle --outfile=out/main.js --external:vscode --format=cjs --platform=node",
 		"esbuild": "npm run esbuild-base -- --sourcemap",
 		"esbuild-watch": "npm run esbuild-base -- --sourcemap --watch",
@@ -94,47 +175,57 @@
 		"watch": "tsc -watch -p ./",
 		"pretest": "npm run compile && npm run lint",
 		"lint": "eslint --fix src --ext ts",
-		"test": "node ./out/test/runTest.js ",
-		"testAll": "npm run compile && nyc --reporter=html mocha \"./out/test/**/*.test.js\"",
-		"testFile": "npm run compile && nyc --reporter=html mocha \"./out/test/**/File.test.js\"",
-		"testRing": "npm run compile && nyc --reporter=html mocha \"./out/test/**/Ring.test.js\"",
+		"test": "node ./out/test/runTest.js",
+		"test:coverage": "npm run compile && nyc instrument ./out ./out-instrumented && cross-env COVERAGE=true node ./out-instrumented/test/runTest.js && nyc report --reporter=html --reporter=text",
+		"testAll": "npm run compile && nyc --reporter=html mocha --require ./out/test/mocha-setup.js \"./out/test/**/*.test.js\"",
+		"testBoth": "npm run testAll && npm run test",
+		"testFile": "npm run compile && nyc --reporter=html mocha --require ./out/test/mocha-setup.js \"./out/test/**/File.test.js\"",
 		"checkForUpgrade": "ncu",
 		"upgrade": "ncu --upgrade && npm install",
 		"inst": "npm install",
-		"build package": "vsce package",
-		"publish": "vsce publish",
-		"publish pre-release": "vsce publish --pre-release"
+		"build package": "npx @vscode/vsce package",
+		"publish": "npx @vscode/vsce publish",
+		"publish pre-release": "npx @vscode/vsce publish --pre-release"
 	},
 	"devDependencies": {
 		"@types/chai": "^5.0.0",
 		"@types/glob": "^9.0.0",
 		"@types/mocha": "^10.0.1",
 		"@types/node": "26.x",
-		"@types/sinon": "^21.0.0",
+		"@types/sinon": "^22.0.2",
 		"@types/vscode": "^1.76.0",
 		"@typescript-eslint/eslint-plugin": "^8.0.1",
 		"@typescript-eslint/parser": "^8.0.1",
 		"@vscode/test-electron": "^3.0.0",
 		"chai": "^6.0.1",
+		"cross-env": "^10.1.0",
 		"esbuild": "^0.28.0",
 		"eslint": "^10.0.3",
-		"glob": "^13.0.0",
+		"glob": "^14.0.3",
 		"mocha": "^12.0.2",
-		"npm-check-updates": "^22.2.3",
+		"npm-check-updates": "^23.1.1",
 		"nyc": "^18.0.0",
-		"prettier": "3.9.9",
+		"prettier": "3.9.10",
 		"prettier-eslint-cli": "9.2.1",
 		"sinon": "^22.0.0",
 		"ts-node": "^10.9.1",
 		"typescript": "^7.0.2"
 	},
+	"nyc": {
+		"all": true,
+		"include": [
+			"out/**/*.js",
+			"src/**/*.ts"
+		],
+		"exclude": [
+			"out/test/**",
+			"out/main.js",
+			"src/test/**"
+		]
+	},
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/norbertK/taskmarks"
 	},
-	"homepage": "https://github.com/norbertK/taskmarks/blob/master/README.md",
-	"dependencies": {
-		"clipboard": "^2.0.11",
-		"vsce": "^2.15.0"
-	}
+	"homepage": "https://github.com/norbertK/taskmarks/blob/master/README.md"
 }
